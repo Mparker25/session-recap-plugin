@@ -44,8 +44,10 @@ Then restart Claude Code. That's it — the SessionStart hook bootstraps everyth
 `scripts/bootstrap.sh` runs on SessionStart and is idempotent / never deletes:
 
 1. Creates `~/.claude/recaps/sessions/`.
-2. Installs/refreshes `pii_scrub.py`, `weekly-memory-digest.sh`, `send_digest_email.py` into
-   `~/.claude/scripts/` (the agent references that stable path).
+2. Installs `pii_scrub.py`, `weekly-memory-digest.sh`, `send_digest_email.py` into
+   `~/.claude/scripts/` (the agent references that stable path) — **only if absent**. It never
+   overwrites an existing copy, so a machine where those scripts are authoritative / under active
+   edit is left untouched. (To force a refresh, remove the old file or run with `FORCE_INSTALL=1`.)
 3. Seeds `~/.claude/recaps/README.md` and a fresh `anti-patterns.md` if absent.
 4. Fires the **weekly memory digest** in the background — it self-gates (skips unless ~a week has
    elapsed) and self-locks, so it's a no-op most of the time.

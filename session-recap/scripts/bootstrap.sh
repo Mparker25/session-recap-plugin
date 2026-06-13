@@ -15,12 +15,17 @@ RECAPS="$HOME/.claude/recaps"
 
 mkdir -p "$DEST" "$RECAPS/sessions"
 
-# Install/refresh helper scripts (copy if missing or the plugin's copy is newer).
+# Install helper scripts ONLY if absent. Never overwrite an existing file: on the
+# source machine ~/.claude/scripts is the authoritative copy and may be under active
+# edit in another session, so a mtime-based "refresh" would clobber live work. A
+# fresh machine has no file → gets seeded; an existing install is left untouched.
+# (To push an updated script to a machine that already has it, remove the old file
+# or re-run with FORCE_INSTALL=1.)
 for f in pii_scrub.py weekly-memory-digest.sh send_digest_email.py; do
   src="$PLUGIN_ROOT/scripts/$f"
   dst="$DEST/$f"
   [ -f "$src" ] || continue
-  if [ ! -f "$dst" ] || [ "$src" -nt "$dst" ]; then
+  if [ ! -f "$dst" ] || [ -n "${FORCE_INSTALL:-}" ]; then
     cp "$src" "$dst" && chmod +x "$dst" 2>/dev/null || true
   fi
 done
