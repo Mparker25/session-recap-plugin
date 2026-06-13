@@ -1,0 +1,23 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "recap-kit",
+  "owner": {
+    "name": "Malik B. Parker",
+    "email": "malik.bernard.parker@gmail.com"
+  },
+  "metadata": {
+    "description": "Session-recap: turn each Claude Code session into permanent, well-placed lessons via a memory-promotion ladder.",
+    "version": "1.0.0",
+    "homepage": "https://github.com/Mparker25/session-recap-plugin",
+    "license": "MIT"
+  },
+  "plugins": [
+    {
+      "name": "session-recap",
+      "source": "./session-recap",
+      "description": "Close-session retrospective + memory-promotion ladder. Bundles the recap skill, the 5-phase agent, a PII scrubber, and an optional weekly memory-digest hook.",
+      "category": "productivity",
+      "keywords": ["recap", "retrospective", "memory", "session", "hooks", "digest"]
+    }
+  ]
+}

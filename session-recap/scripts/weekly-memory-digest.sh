@@ -1,0 +1,172 @@
+#!/usr/bin/env bash
+# Weekly memory / recap digest.
+#
+# Standalone + portable: trigger it however each machine prefers — a Claude
+# SessionStart / SubagentStop[session-recap] hook, a launchd/cron job, or by hand.
+# Run manually any time with:  FORCE=1 ~/.claude/scripts/weekly-memory-digest.sh
+# Vault location is overridable:  SECOND_BRAIN_VAULT=/path ~/.claude/scripts/weekly-memory-digest.sh
+#
+# Pipeline: collect sources since the last review from Obsidian Sessions + ~/.claude
+#   -> pre-scrub sources -> Claude summarizes WITH redaction -> final scrub
+#   -> write a scrubbed weekly-review note into the (synced) Obsidian vault -> email it.
+set -euo pipefail
+
+# Re-entry guard: the headless `claude -p` below is itself a Claude session whose
+# own SessionStart hook would re-invoke this script. The env var (inherited by that
+# child) makes the nested call a no-op. The lock below is a second backstop.
+if [ -n "${CLAUDE_WEEKLY_DIGEST:-}" ]; then exit 0; fi
+
+VAULT="${SECOND_BRAIN_VAULT:-$HOME/Documents/Second Brain}"
+WEEKLY_DIR="$VAULT/Weekly Reviews"
+SESSIONS_DIR="$VAULT/Sessions"
+SCRUB="$HOME/.claude/scripts/pii_scrub.py"
+EMAILER="$HOME/.claude/scripts/send_digest_email.py"
+LOG="$HOME/.claude/recaps/weekly-digest.log"
+LOCK="$HOME/.claude/recaps/.weekly-digest.lock"
+ALERT_FILE="$HOME/.claude/recaps/.digest-alert"
+
+mkdir -p "$WEEKLY_DIR" "$(dirname "$LOG")"
+log() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG"; }
+
+# Scream on failure: macOS notification (with sound) + a breadcrumb file + log.
+# $1 = warn|crit, rest = message.
+alert() {
+  local sev="$1"; shift; local msg="$*"
+  log "ALERT[$sev]: $msg"
+  printf '%s [%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$sev" "$msg" >> "$ALERT_FILE"
+  local sound="Basso"; [ "$sev" = crit ] && sound="Sosumi"
+  osascript -e "display notification \"$msg\" with title \"⚠️ Second Brain digest\" sound name \"$sound\"" >/dev/null 2>&1 || true
+  if command -v terminal-notifier >/dev/null 2>&1; then
+    terminal-notifier -title "Second Brain digest" -message "$msg" >/dev/null 2>&1 || true
+  fi
+}
+
+# Gate: skip silently if a weekly review was already written in the last 6 days.
+# Keys off the newest note in the (synced) vault, so two machines won't double-fire.
+# If it's been >6 days (or you've been away for weeks), it fires and catches up.
+if [ -z "${FORCE:-}" ]; then
+  if find "$WEEKLY_DIR" -name '*.md' -mtime -6 -print -quit 2>/dev/null | grep -q .; then
+    exit 0
+  fi
+fi
+
+# Atomic lock against concurrent / nested runs.
+if ! mkdir "$LOCK" 2>/dev/null; then exit 0; fi
+
+SRC="" ; SRC_SCRUBBED="" ; OUT_RAW="" ; OUT_PRE=""
+cleanup() {
+  rm -f "$SRC" "$SRC_SCRUBBED" "$OUT_RAW" "$OUT_PRE" 2>/dev/null || true
+  rmdir "$LOCK" 2>/dev/null || true
+}
+trap cleanup EXIT
+
+# Resolve the claude binary (hooks may run with a minimal PATH).
+CLAUDE_BIN="$(command -v claude 2>/dev/null || true)"
+if [ -z "$CLAUDE_BIN" ]; then
+  for p in "$HOME/.claude/local/claude" "/opt/homebrew/bin/claude" \
+           "/usr/local/bin/claude" "$HOME/.local/bin/claude"; do
+    [ -x "$p" ] && CLAUDE_BIN="$p" && break
+  done
+fi
+[ -z "$CLAUDE_BIN" ] && { log "ERROR: claude binary not found"; exit 0; }
+
+# Python runner. Prefer `uv run --script` (self-contained, pinned Python via the
+# scripts' PEP 723 headers) so we don't depend on whatever `python3` resolves to —
+# e.g. a pyenv shim that may be absent in a minimal-PATH hook context. Fall back to
+# system python3 on machines without uv.
+UV="$(command -v uv 2>/dev/null || true)"
+[ -z "$UV" ] && [ -x "$HOME/.local/bin/uv" ] && UV="$HOME/.local/bin/uv"
+if [ -n "$UV" ]; then PYRUN=("$UV" run --script); else PYRUN=(python3); fi
+
+# Window: everything since the last review (catch-up — covers multi-week gaps),
+# else the last 7 days on the very first run.
+LAST_REVIEW="$(find "$WEEKLY_DIR" -name '*.md' -type f 2>/dev/null | sort | tail -1)"
+if [ -n "$LAST_REVIEW" ]; then
+  SINCE=(-newer "$LAST_REVIEW"); WINDOW="since last review ($(basename "$LAST_REVIEW"))"
+else
+  SINCE=(-mtime -7); WINDOW="last 7 days"
+fi
+
+# Collect sources within the window.
+SRC="$(mktemp)"
+{
+  echo "### Source window: $WINDOW"
+  echo; echo "### Obsidian Sessions"
+  find "$SESSIONS_DIR" -name '*.md' "${SINCE[@]}" 2>/dev/null | sort | while read -r f; do
+    echo; echo "--- FILE: $(basename "$f") ---"; cat "$f"
+  done
+  echo; echo "### Local memories"
+  find "$HOME"/.claude/projects/*/memory -type f "${SINCE[@]}" 2>/dev/null | sort | while read -r f; do
+    echo; echo "--- FILE: $f ---"; cat "$f"
+  done
+  echo; echo "### Local session recaps"
+  find "$HOME/.claude/recaps/sessions" -name '*.md' "${SINCE[@]}" 2>/dev/null | sort | while read -r f; do
+    echo; echo "--- FILE: $(basename "$f") ---"; cat "$f"
+  done
+} > "$SRC"
+
+# Pre-scrub sources (defense in depth) and cap size.
+SRC_SCRUBBED="$(mktemp)"
+"${PYRUN[@]}" "$SCRUB" < "$SRC" 2>>"$LOG" | head -c 250000 > "$SRC_SCRUBBED"
+if [ ! -s "$SRC_SCRUBBED" ]; then log "no source content in last 7 days; skipping"; exit 0; fi
+
+WEEK="$(date +%G-W%V)"
+TODAY="$(date +%F)"
+OUT_FILE="$WEEKLY_DIR/$WEEK-review.md"
+
+read -r -d '' PROMPT <<EOF || true
+You are generating a WEEKLY REVIEW note for an Obsidian "second brain" vault that SYNCS off-device.
+Below are this week's Claude session recaps and memory notes. Summarize what was worked on,
+decisions made, durable lessons learned, and open threads for next week.
+
+CRITICAL — privacy: this file leaves the device. REDACT all personal data as you write:
+- People's full names -> first name or role ("a teammate", "the reviewer")
+- Emails, phone numbers, street addresses, government IDs, financial/account/health info
+- API keys, tokens, passwords, secrets of any kind
+Keep work content (ticket IDs, repo names, technical detail). When unsure, redact.
+
+OUTPUT — output ONLY the note. No preamble, no commentary, no code fences. Begin with this
+YAML frontmatter, then the sections shown:
+---
+type: weekly-review
+date: ${TODAY}T00:00:00.000Z
+week: ${WEEK}
+tags: [weekly-review, memory-digest]
+lookback: 7d
+---
+
+# Weekly Review — ${WEEK}
+
+## Highlights / What I worked on
+## Decisions
+## Durable lessons
+## Open threads / Next week
+
+Source notes follow:
+
+EOF
+
+OUT_RAW="$(mktemp)"
+if ! { printf '%s' "$PROMPT"; cat "$SRC_SCRUBBED"; } \
+      | CLAUDE_WEEKLY_DIGEST=1 "$CLAUDE_BIN" -p --model sonnet > "$OUT_RAW" 2>>"$LOG"; then
+  alert crit "Weekly digest generation failed (claude -p). No note written."; exit 0
+fi
+
+# Keep from the first frontmatter '---' onward (drop any stray preamble).
+OUT_PRE="$(mktemp)"
+awk 'f{print} /^---[[:space:]]*$/{if(!f){f=1; print}}' "$OUT_RAW" > "$OUT_PRE"
+[ -s "$OUT_PRE" ] || cp "$OUT_RAW" "$OUT_PRE"
+
+# Final deterministic scrub immediately before writing into the synced vault.
+"${PYRUN[@]}" "$SCRUB" < "$OUT_PRE" 2>>"$LOG" > "$OUT_FILE"
+log "wrote weekly review: $OUT_FILE"
+
+# Email delivery (Gmail SMTP; app password in macOS Keychain). Headless-safe.
+# The note is already saved to Obsidian above, so email failure never loses data.
+EMAIL_ERR="$(python3 "$EMAILER" "Weekly Review — $WEEK" < "$OUT_FILE" 2>&1 >/dev/null)"; rc=$?
+case "$rc" in
+  0) log "emailed weekly review" ;;
+  3) log "email skipped — not configured ($EMAIL_ERR)"
+     alert warn "Digest saved to Obsidian but not emailed yet — set up the Gmail app password (one-time)." ;;
+  *) alert crit "Weekly digest FAILED to email: ${EMAIL_ERR:-unknown}. The note is in Obsidian." ;;
+esac

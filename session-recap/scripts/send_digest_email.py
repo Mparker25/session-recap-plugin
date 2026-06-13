@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""Send the weekly digest via Gmail SMTP, headless-safe, as styled HTML.
+
+The markdown digest (stdin) is rendered to a clean HTML email with a plaintext
+fallback; the YAML frontmatter is stripped from both. The app password is read
+from the macOS Keychain (never stored in plaintext or passed on the command
+line). Exit codes let the caller distinguish "not set up yet" from a real
+failure so it can alert appropriately:
+
+  0  sent (or rendered, in DIGEST_RENDER_ONLY mode)
+  3  no credential in Keychain (expected until one-time setup is done)
+  4  send failed (real failure -> caller should scream)
+
+Usage:  send_digest_email.py "Subject line"  < body.md
+        DIGEST_RENDER_ONLY=1 send_digest_email.py < body.md   # print HTML, no send
+One-time setup (App Password belongs to the SENDER account, you@example.com):
+  security add-generic-password -U -T /usr/bin/security \
+    -a you@example.com -s gmail-digest-app-password -w
+"""
+import os
+import re
+import sys
+import ssl
+import html
+import smtplib
+import subprocess
+from email.message import EmailMessage
+
+SENDER = os.environ.get("DIGEST_SENDER", "you@example.com")
+RECIPIENT = os.environ.get("DIGEST_RECIPIENT", "malik.bernard.parker@gmail.com")
+KEYCHAIN_SERVICE = os.environ.get("DIGEST_KEYCHAIN_SERVICE", "gmail-digest-app-password")
+
+# Inline styles (Gmail strips <style> blocks, so style every element directly).
+S = {
+    "h1": "font-size:22px;font-weight:700;margin:0 0 16px;color:#11111f;",
+    "h2": "font-size:16px;font-weight:700;margin:26px 0 8px;color:#5b3fb5;"
+          "border-bottom:1px solid #eceaf6;padding-bottom:5px;",
+    "h3": "font-size:14px;font-weight:700;margin:18px 0 6px;color:#11111f;",
+    "ul": "margin:0 0 14px;padding-left:22px;",
+    "li": "margin:0 0 7px;",
+    "p": "margin:0 0 12px;",
+    "code": "background:#f0eef9;padding:1px 5px;border-radius:4px;"
+            "font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;color:#5b3fb5;",
+    "a": "color:#5b3fb5;",
+    "strong": "color:#11111f;",
+}
+
+
+def strip_frontmatter(md: str) -> str:
+    """Drop a leading YAML frontmatter block (--- ... ---) if present."""
+    lines = md.lstrip("\n").split("\n")
+    if lines and lines[0].strip() == "---":
+        for i in range(1, len(lines)):
+            if lines[i].strip() == "---":
+                return "\n".join(lines[i + 1:]).lstrip("\n")
+    return md
+
+
+def inline(text: str) -> str:
+    text = html.escape(text, quote=False)
+    text = re.sub(r"`([^`]+)`", rf'<code style="{S["code"]}">\1</code>', text)
+    text = re.sub(r"\*\*([^*]+)\*\*", rf'<strong style="{S["strong"]}">\1</strong>', text)
+    text = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", rf'<a style="{S["a"]}" href="\2">\1</a>', text)
+    return text
+
+
+def md_to_html_body(md: str) -> str:
+    out, para, in_list = [], [], False
+
+    def flush_para():
+        nonlocal para
+        if para:
+            out.append(f'<p style="{S["p"]}">' + "<br>".join(inline(x) for x in para) + "</p>")
+            para = []
+
+    def close_list():
+        nonlocal in_list
+        if in_list:
+            out.append("</ul>")
+            in_list = False
+
+    for raw in md.split("\n"):
+        stripped = raw.strip()
+        if not stripped:
+            # Blank line ends a paragraph but NOT a list — the digest separates
+            # bullets with blank lines, so keep them in one <ul>. The list is
+            # closed lazily when a heading or paragraph line actually follows.
+            flush_para(); continue
+        h = re.match(r"^(#{1,4})\s+(.*)$", stripped)
+        if h:
+            flush_para(); close_list()
+            lvl = min(len(h.group(1)), 3)
+            out.append(f'<h{lvl} style="{S[f"h{lvl}"]}">{inline(h.group(2))}</h{lvl}>')
+            continue
+        b = re.match(r"^[-*]\s+(.*)$", stripped)
+        if b:
+            flush_para()
+            if not in_list:
+                out.append(f'<ul style="{S["ul"]}">'); in_list = True
+            out.append(f'<li style="{S["li"]}">{inline(b.group(1))}</li>')
+            continue
+        close_list()
+        para.append(stripped)
+    flush_para(); close_list()
+    return "\n".join(out)
+
+
+def wrap_html(body_html: str) -> str:
+    return (
+        '<!DOCTYPE html><html><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1.0"></head>'
+        '<body style="margin:0;padding:0;background:#f4f5f7;">'
+        '<div style="max-width:680px;margin:0 auto;background:#ffffff;padding:30px 26px;'
+        "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;"
+        'color:#1a1a2e;line-height:1.6;font-size:15px;">'
+        f"{body_html}"
+        '<hr style="border:none;border-top:1px solid #e6e6ef;margin:28px 0 12px;">'
+        '<p style="font-size:12px;color:#8a8a9a;margin:0;">'
+        "Generated from your Claude memories &amp; session recaps · PII-scrubbed before sending.</p>"
+        "</div></body></html>"
+    )
+
+
+def get_password():
+    try:
+        out = subprocess.run(
+            ["security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-w"],
+            capture_output=True, text=True, check=True,
+        )
+        return out.stdout.strip()
+    except subprocess.CalledProcessError:
+        return None
+
+
+def main():
+    subject = sys.argv[1] if len(sys.argv) > 1 else "Weekly Review"
+    md = sys.stdin.read()
+    body = strip_frontmatter(md)
+    html_doc = wrap_html(md_to_html_body(body))
+
+    if os.environ.get("DIGEST_RENDER_ONLY"):
+        sys.stdout.write(html_doc)
+        return
+
+    pw = get_password()
+    if not pw:
+        print(f"NO_CREDENTIAL: Keychain item '{KEYCHAIN_SERVICE}' not found", file=sys.stderr)
+        sys.exit(3)
+
+    msg = EmailMessage()
+    msg["From"] = SENDER
+    msg["To"] = RECIPIENT
+    msg["Subject"] = subject
+    msg.set_content(body)                       # text/plain fallback (no frontmatter)
+    msg.add_alternative(html_doc, subtype="html")
+
+    try:
+        ctx = ssl.create_default_context()
+        with smtplib.SMTP("smtp.gmail.com", 587, timeout=30) as s:
+            s.starttls(context=ctx)
+            s.login(SENDER, pw)
+            s.send_message(msg)
+    except Exception as e:  # noqa: BLE001 - any SMTP failure should surface to caller
+        print(f"SEND_FAILED: {e}", file=sys.stderr)
+        sys.exit(4)
+
+    print("sent")
+
+
+if __name__ == "__main__":
+    main()
