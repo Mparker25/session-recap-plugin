@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.10"
+# dependencies = []
+# ///
 """Send the weekly digest via Gmail SMTP, headless-safe, as styled HTML.
 
 The markdown digest (stdin) is rendered to a clean HTML email with a plaintext
@@ -8,14 +12,22 @@ line). Exit codes let the caller distinguish "not set up yet" from a real
 failure so it can alert appropriately:
 
   0  sent (or rendered, in DIGEST_RENDER_ONLY mode)
-  3  no credential in Keychain (expected until one-time setup is done)
+  3  not configured yet — sender/recipient unset OR no Keychain credential
   4  send failed (real failure -> caller should scream)
+
+Configuration comes entirely from the environment (no addresses are baked in),
+normally written to ~/.claude/weekly-digest.conf by the setup flow and exported
+by weekly-memory-digest.sh:
+  DIGEST_EMAIL_FROM        sender Gmail address           (required)
+  DIGEST_EMAIL_TO          recipient address              (required)
+  DIGEST_KEYCHAIN_SERVICE  Keychain item holding the app  (default below)
+                           password for the sender account
 
 Usage:  send_digest_email.py "Subject line"  < body.md
         DIGEST_RENDER_ONLY=1 send_digest_email.py < body.md   # print HTML, no send
-One-time setup (App Password belongs to the SENDER account, you@example.com):
+One-time credential setup (run /session-recap:setup, or by hand):
   security add-generic-password -U -T /usr/bin/security \
-    -a you@example.com -s gmail-digest-app-password -w
+    -a "$DIGEST_EMAIL_FROM" -s "$DIGEST_KEYCHAIN_SERVICE" -w
 """
 import os
 import re
@@ -26,9 +38,12 @@ import smtplib
 import subprocess
 from email.message import EmailMessage
 
-SENDER = os.environ.get("DIGEST_SENDER", "you@example.com")
-RECIPIENT = os.environ.get("DIGEST_RECIPIENT", "malik.bernard.parker@gmail.com")
-KEYCHAIN_SERVICE = os.environ.get("DIGEST_KEYCHAIN_SERVICE", "gmail-digest-app-password")
+# Config from env only — no personal defaults are baked in (this is a shareable
+# plugin). DIGEST_EMAIL_FROM / DIGEST_EMAIL_TO are required; if unset the caller
+# treats email as "not configured yet" (exit 3) and skips it gracefully.
+SENDER = os.environ.get("DIGEST_EMAIL_FROM", "")
+RECIPIENT = os.environ.get("DIGEST_EMAIL_TO", "")
+KEYCHAIN_SERVICE = os.environ.get("DIGEST_KEYCHAIN_SERVICE") or "gmail-digest-app-password"
 
 # Inline styles (Gmail strips <style> blocks, so style every element directly).
 S = {
@@ -141,6 +156,11 @@ def main():
     if os.environ.get("DIGEST_RENDER_ONLY"):
         sys.stdout.write(html_doc)
         return
+
+    if not SENDER or not RECIPIENT:
+        print("NOT_CONFIGURED: DIGEST_EMAIL_FROM / DIGEST_EMAIL_TO unset — run "
+              "/session-recap:setup", file=sys.stderr)
+        sys.exit(3)
 
     pw = get_password()
     if not pw:

@@ -16,6 +16,16 @@ set -euo pipefail
 # child) makes the nested call a no-op. The lock below is a second backstop.
 if [ -n "${CLAUDE_WEEKLY_DIGEST:-}" ]; then exit 0; fi
 
+# Load user config written by setup-weekly-digest.sh (digest folder, email from/to,
+# Keychain service). Defaults below apply if it's absent.
+CONF="$HOME/.claude/weekly-digest.conf"
+# shellcheck disable=SC1090
+[ -f "$CONF" ] && . "$CONF" || true
+# Export the email config so the emailer subprocess inherits it.
+export DIGEST_EMAIL_FROM="${DIGEST_EMAIL_FROM:-}" \
+       DIGEST_EMAIL_TO="${DIGEST_EMAIL_TO:-}" \
+       DIGEST_KEYCHAIN_SERVICE="${DIGEST_KEYCHAIN_SERVICE:-}"
+
 VAULT="${SECOND_BRAIN_VAULT:-$HOME/Documents/Second Brain}"
 WEEKLY_DIR="$VAULT/Weekly Reviews"
 SESSIONS_DIR="$VAULT/Sessions"
@@ -163,7 +173,7 @@ log "wrote weekly review: $OUT_FILE"
 
 # Email delivery (Gmail SMTP; app password in macOS Keychain). Headless-safe.
 # The note is already saved to Obsidian above, so email failure never loses data.
-EMAIL_ERR="$(python3 "$EMAILER" "Weekly Review — $WEEK" < "$OUT_FILE" 2>&1 >/dev/null)"; rc=$?
+EMAIL_ERR="$("${PYRUN[@]}" "$EMAILER" "Weekly Review — $WEEK" < "$OUT_FILE" 2>&1 >/dev/null)"; rc=$?
 case "$rc" in
   0) log "emailed weekly review" ;;
   3) log "email skipped — not configured ($EMAIL_ERR)"

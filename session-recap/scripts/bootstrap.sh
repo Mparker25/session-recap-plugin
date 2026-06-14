@@ -21,7 +21,7 @@ mkdir -p "$DEST" "$RECAPS/sessions"
 # fresh machine has no file → gets seeded; an existing install is left untouched.
 # (To push an updated script to a machine that already has it, remove the old file
 # or re-run with FORCE_INSTALL=1.)
-for f in pii_scrub.py weekly-memory-digest.sh send_digest_email.py; do
+for f in pii_scrub.py weekly-memory-digest.sh send_digest_email.py setup-weekly-digest.sh; do
   src="$PLUGIN_ROOT/scripts/$f"
   dst="$DEST/$f"
   [ -f "$src" ] || continue

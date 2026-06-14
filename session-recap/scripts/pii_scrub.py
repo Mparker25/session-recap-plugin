@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.10"
+# dependencies = []
+# ///
 """Deterministic PII safety-net scrubber.
 
 Reads text on stdin, writes scrubbed text to stdout; a one-line redaction tally
