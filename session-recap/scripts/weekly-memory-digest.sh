@@ -113,6 +113,36 @@ SRC="$(mktemp)"
   find "$HOME/.claude/recaps/sessions" -name '*.md' "${SINCE[@]}" 2>/dev/null | sort | while read -r f; do
     echo; echo "--- FILE: $(basename "$f") ---"; cat "$f"
   done
+  # GitHub activity: merged PRs + closed issues since the window start, from the
+  # repos listed (space-separated) in DIGEST_GITHUB_REPOS. Optional — skipped when
+  # unset or gh is missing/unauthenticated. PR bodies ride along so their embedded
+  # screenshots (markdown images) can be carried into the digest.
+  if [ -n "${DIGEST_GITHUB_REPOS:-}" ] && command -v gh >/dev/null 2>&1; then
+    if [ -n "$LAST_REVIEW" ]; then
+      GH_SINCE="$(date -r "$(stat -f %m "$LAST_REVIEW")" +%F)"
+    else
+      GH_SINCE="$(date -v-7d +%F)"
+    fi
+    echo; echo "### GitHub activity since $GH_SINCE (merged PRs / closed issues)"
+    for repo in $DIGEST_GITHUB_REPOS; do
+      echo; echo "--- REPO: $repo — merged PRs ---"
+      gh pr list --repo "$repo" --state merged --search "merged:>=$GH_SINCE" \
+        --json number,title,url,mergedAt,body \
+        --template '{{range .}}PR #{{.number}}: {{.title}} ({{.url}}, merged {{.mergedAt}}){{"\n"}}{{.body}}{{"\n\n"}}{{end}}' \
+        2>>"$LOG" || true
+      echo; echo "--- REPO: $repo — closed issues ---"
+      gh issue list --repo "$repo" --state closed --search "closed:>=$GH_SINCE" \
+        --json number,title,url,closedAt,body \
+        --template '{{range .}}Issue #{{.number}}: {{.title}} ({{.url}}, closed {{.closedAt}}){{"\n"}}{{.body}}{{"\n\n"}}{{end}}' \
+        2>>"$LOG" || true
+    done
+  fi
+  # Images added to the vault within the window — listed as paths so the
+  # summarizer can embed the relevant ones (the emailer inlines local files).
+  echo; echo "### Vault images added this week (local paths)"
+  find "$VAULT" -type f \( -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' \
+    -o -iname '*.gif' -o -iname '*.webp' \) -not -path '*/.obsidian/*' \
+    "${SINCE[@]}" 2>/dev/null | sort
 } > "$SRC"
 
 # Pre-scrub sources (defense in depth) and cap size.
@@ -126,8 +156,17 @@ OUT_FILE="$WEEKLY_DIR/$WEEK-review.md"
 
 read -r -d '' PROMPT <<EOF || true
 You are generating a WEEKLY REVIEW note for an Obsidian "second brain" vault that SYNCS off-device.
-Below are this week's Claude session recaps and memory notes. Summarize what was worked on,
-decisions made, durable lessons learned, and open threads for next week.
+Below are this week's Claude session recaps, memory notes, and GitHub activity (merged PRs and
+closed issues, when configured). Summarize what was worked on, decisions made, durable lessons
+learned, and open threads for next week. Fold shipped PRs/issues into the narrative — what
+landed and why it matters — rather than listing them mechanically; link each PR/issue you
+mention using its URL from the sources.
+
+IMAGES: sources may include markdown images inside PR bodies (https URLs) and a list of local
+vault image paths. Where an image genuinely illustrates the week's work (shipped UI,
+before/after), include it with markdown image syntax and the EXACT URL or path unchanged,
+on its own line, with a one-line caption above it. At most 6 images. Never invent, alter,
+or guess an image reference — only use ones present in the sources.
 
 CRITICAL — privacy: this file leaves the device. REDACT all personal data as you write:
 - People's full names -> first name or role ("a teammate", "the reviewer")
@@ -173,7 +212,10 @@ log "wrote weekly review: $OUT_FILE"
 
 # Email delivery (Gmail SMTP; app password in macOS Keychain). Headless-safe.
 # The note is already saved to Obsidian above, so email failure never loses data.
-EMAIL_ERR="$("${PYRUN[@]}" "$EMAILER" "Weekly Review — $WEEK" < "$OUT_FILE" 2>&1 >/dev/null)"; rc=$?
+# NB: the `|| rc=$?` keeps a non-zero emailer exit from tripping `set -e` mid-assignment,
+# which previously aborted the script before the case below could log/alert the reason.
+rc=0
+EMAIL_ERR="$("${PYRUN[@]}" "$EMAILER" "Weekly Review — $WEEK" < "$OUT_FILE" 2>&1 >/dev/null)" || rc=$?
 case "$rc" in
   0) log "emailed weekly review" ;;
   3) log "email skipped — not configured ($EMAIL_ERR)"

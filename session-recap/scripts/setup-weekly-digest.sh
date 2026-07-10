@@ -15,6 +15,7 @@ mkdir -p "$HOME/.claude"
 
 # Load current values (if any) to offer as defaults.
 SECOND_BRAIN_VAULT=""; DIGEST_EMAIL_FROM=""; DIGEST_EMAIL_TO=""; DIGEST_KEYCHAIN_SERVICE=""
+DIGEST_GITHUB_REPOS=""
 # shellcheck disable=SC1090
 [ -f "$CONF" ] && . "$CONF" || true
 
@@ -36,6 +37,8 @@ ask VAULT "Obsidian vault folder (weekly review note)" "$DEF_VAULT"
 ask FROM  "Gmail address to send the digest FROM" "${DIGEST_EMAIL_FROM:-}"
 ask TO    "Email address to send the digest TO"   "${DIGEST_EMAIL_TO:-${FROM:-}}"
 ask SVC   "macOS Keychain service name for the app password" "$DEF_SVC"
+ask REPOS "GitHub repos for PR/issue context, space-separated owner/name (blank = off)" \
+          "${DIGEST_GITHUB_REPOS:-}"
 
 umask 077
 cat > "$CONF" <<EOF
@@ -45,6 +48,9 @@ SECOND_BRAIN_VAULT="$VAULT"
 DIGEST_EMAIL_FROM="$FROM"
 DIGEST_EMAIL_TO="$TO"
 DIGEST_KEYCHAIN_SERVICE="$SVC"
+# Merged PRs + closed issues from these repos are folded into the digest
+# (needs an authenticated \`gh\`; blank disables the GitHub section).
+DIGEST_GITHUB_REPOS="$REPOS"
 EOF
 chmod 600 "$CONF"
 echo
