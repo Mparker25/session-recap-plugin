@@ -1,6 +1,6 @@
 {
   "name": "session-recap",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Close-session retrospective: reconstructs a session from its transcript, distills durable lessons, and files them up a memory-promotion ladder (per-project memory -> global CLAUDE.md / hooks / self-healing docs). Includes the /session-recap skill, the five-phase recap agent, a deterministic PII scrubber, and an optional weekly memory-digest SessionStart hook.",
   "author": {
     "name": "Malik B. Parker",
