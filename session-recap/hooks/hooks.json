@@ -1,5 +1,5 @@
 {
-  "description": "session-recap: on session start, install the recap scripts into ~/.claude and fire the gated weekly memory digest.",
+  "description": "session-recap: on session start, install the recap scripts into ~/.claude and fire the gated weekly memory digest; on session end, auto-recap substantial sessions.",
   "hooks": {
     "SessionStart": [
       {
@@ -8,6 +8,17 @@
             "type": "command",
             "command": "bash \"${CLAUDE_PLUGIN_ROOT}/scripts/bootstrap.sh\"",
             "timeout": 60
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$HOME/.claude/scripts/session-end-recap.sh\"",
+            "timeout": 15
           }
         ]
       }
