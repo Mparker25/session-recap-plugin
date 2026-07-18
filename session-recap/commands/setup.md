@@ -47,6 +47,15 @@ Do this:
    start, or immediately with
    `FORCE=1 ~/.claude/scripts/weekly-memory-digest.sh`. No restart needed.
 
+6. **Multiple machines syncing one vault?** Designate exactly ONE digest
+   launcher so the machines don't race or overwrite each other's weekly note:
+   write that machine's short hostname (`hostname -s`) as the only line of
+   `<vault>/Config/digest-launcher-host.txt`. The file syncs with the vault, so
+   every machine sees the same designation; non-launcher hosts skip digest
+   generation automatically (session recaps still run everywhere). Pick the
+   machine that has the Keychain app password. `FORCE=1` bypasses this gate for
+   manual runs.
+
 Do **not** attempt to store the app password yourself or send any email — only
 write the config file and hand over the Keychain command.
 
