@@ -7,7 +7,7 @@
   },
   "metadata": {
     "description": "Session-recap: turn each Claude Code session into permanent, well-placed lessons via a memory-promotion ladder.",
-    "version": "1.3.0",
+    "version": "1.3.1",
     "homepage": "https://github.com/Mparker25/session-recap-plugin",
     "license": "MIT"
   },
