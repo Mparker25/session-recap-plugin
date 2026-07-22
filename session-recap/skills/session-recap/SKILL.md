@@ -12,16 +12,57 @@ can't resolve for itself, then delegate. Do **not** do the analysis yourself.
 
 ## Steps
 
-1. **Resolve the transcript path.** Compute the project slug from the current working directory by
-   replacing `/` with `-` (e.g. `/Users/you/Projects/app` → `-Users-you-Projects-app`). Find the
-   current session's transcript — the newest `*.jsonl` under
-   `~/.claude/projects/<slug>/` (search recursively; the file may be `<sessionId>/transcript.jsonl`
-   or `<id>.jsonl` depending on version):
+1. **Resolve the transcript path — verify by content, never trust a computed guess alone.**
+
+   **a. Compute the slug correctly.** Collapse `/.` into `--` *before* collapsing plain `/` into
+   `-` — this order matters. A cwd containing a dot-directory segment (e.g. a git worktree at
+   `.claude/worktrees/<name>`) is mis-flattened by a naive `sed 's#/#-#g'`, which silently produces
+   a *different, wrong-but-real* project directory instead of failing loudly. This exact bug has
+   caused wrong-transcript incidents across multiple projects.
 
    ```bash
-   SLUG=$(pwd | sed 's#/#-#g')
+   SLUG=$(pwd | sed 's#/\.#--#g; s#/#-#g')
    DIR="$HOME/.claude/projects/$SLUG"
-   TRANSCRIPT=$(ls -t "$DIR"/**/*.jsonl "$DIR"/*.jsonl 2>/dev/null | head -1)
+   ```
+
+   **b. If this is a background job, prefer its own state over any slug guess.** The job's
+   `state.json` (one level up from `$CLAUDE_JOB_DIR`) records the authoritative `sessionId` —
+   read it instead of guessing from `pwd`:
+
+   ```bash
+   if [ -n "$CLAUDE_JOB_DIR" ]; then
+     STATE_JSON="$(dirname "$CLAUDE_JOB_DIR")/state.json"
+     [ -f "$STATE_JSON" ] && SESSION_ID=$(python3 -c "import json;print(json.load(open('$STATE_JSON')).get('sessionId',''))" 2>/dev/null)
+   fi
+   ```
+
+   If `$SESSION_ID` resolved, the transcript is the file named `$SESSION_ID.jsonl` (search under
+   `~/.claude/projects/*/` for it if `$DIR` doesn't contain it directly — the slug can differ from
+   `$DIR` when the job's cwd moved mid-session, e.g. via a worktree switch). Use that file directly;
+   skip straight to step 2.
+
+   **c. Otherwise, list every candidate and verify by content — do not blindly take the newest by
+   mtime.** Multiple sessions (including other background jobs) can write into the same slug
+   directory concurrently, and a stale or concurrent session's file can easily have a newer mtime
+   than your own at any given moment:
+
+   ```bash
+   ls -t "$DIR"/**/*.jsonl "$DIR"/*.jsonl 2>/dev/null
+   ```
+
+   **A wrong file can resolve to a DIFFERENT, REAL, CURRENTLY-RUNNING session — not just a stale
+   one.** Its recap will look completely normal and internally coherent, so "the output seems fine"
+   is not a valid check; you must verify before the deep-dive, not after reading the result.
+   Before trusting the top candidate, confirm its content actually matches this conversation:
+   grep it for something you know is distinctive to *this* session's own actions — a
+   `$CLAUDE_JOB_DIR`-prefixed tool-call path is the strongest signal (it only appears in tool calls
+   this job itself issued), stronger than a keyword grep alone, since a transcript can *reference*
+   another job's output (a pasted `git log`, a `gh pr view` result, a notification) without having
+   produced it. If the top candidate doesn't match, check the next candidate by mtime, or tell the
+   user you can't resolve the transcript unambiguously and ask them to confirm which one is theirs.
+
+   ```bash
+   TRANSCRIPT=<the file you verified above>
    TODAY=$(date +%F)
    echo "transcript=$TRANSCRIPT"; echo "slug=$SLUG"; echo "today=$TODAY"
    ```

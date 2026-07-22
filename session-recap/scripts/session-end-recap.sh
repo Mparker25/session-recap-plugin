@@ -73,7 +73,11 @@ fi
 [ -z "$CLAUDE_BIN" ] && { log "ERROR: claude binary not found"; exit 0; }
 
 PROJECT_ROOT="${CWD:-$HOME}"
-SLUG="$(printf '%s' "$PROJECT_ROOT" | sed 's#/#-#g')"
+# Collapse "/." into "--" BEFORE collapsing plain "/" into "-": Claude Code's own
+# project-slug convention does this, so a cwd containing a dot-directory segment
+# (e.g. a git worktree at .claude/worktrees/<name>) needs the same order or this
+# resolves to the wrong project's memory directory instead of failing loudly.
+SLUG="$(printf '%s' "$PROJECT_ROOT" | sed 's#/\.#--#g; s#/#-#g')"
 TODAY="$(date +%F)"
 
 PROMPT="Run the session-recap agent (Task tool, subagent_type \"session-recap:session-recap\"; if
