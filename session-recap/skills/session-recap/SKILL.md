@@ -26,23 +26,49 @@ can't resolve for itself, then delegate. Do **not** do the analysis yourself.
    ```
 
    **b. If this is a background job, prefer its own state over any slug guess.** The job's
-   `state.json` (one level up from `$CLAUDE_JOB_DIR`) records the authoritative `sessionId` —
-   read it instead of guessing from `pwd`:
+   `state.json` — **inside `$CLAUDE_JOB_DIR`**, alongside `timeline.jsonl` and `tmp/` — records the
+   authoritative `sessionId`. Read it instead of guessing from `pwd`:
 
    ```bash
    if [ -n "$CLAUDE_JOB_DIR" ]; then
-     STATE_JSON="$(dirname "$CLAUDE_JOB_DIR")/state.json"
+     STATE_JSON="$CLAUDE_JOB_DIR/state.json"
+     # Fallback for any older/other layout that stored it one level up.
+     [ -f "$STATE_JSON" ] || STATE_JSON="$(dirname "$CLAUDE_JOB_DIR")/state.json"
      [ -f "$STATE_JSON" ] && SESSION_ID=$(python3 -c "import json;print(json.load(open('$STATE_JSON')).get('sessionId',''))" 2>/dev/null)
    fi
    ```
 
+   Silent failure here is the real hazard: if this lookup finds nothing it falls through to the
+   mtime-guessing branch in **c**, which is exactly the branch that causes wrong-transcript
+   incidents. If `$CLAUDE_JOB_DIR` is set but no `state.json` resolves, say so before continuing
+   rather than quietly guessing.
+
    If `$SESSION_ID` resolved, the transcript is the file named `$SESSION_ID.jsonl` (search under
    `~/.claude/projects/*/` for it if `$DIR` doesn't contain it directly — the slug can differ from
-   `$DIR` when the job's cwd moved mid-session, e.g. via a worktree switch). Use that file directly;
-   skip straight to step 2.
+   `$DIR` when the job's cwd moved mid-session, e.g. via a worktree switch). **Content-verify it
+   before use — a resolved sessionId is NOT proof.** `/clear` starts a new session file while the
+   job's `state.json` keeps the original id, so `$SESSION_ID.jsonl` can be a small, days-stale,
+   wrong-but-real transcript (observed 2026-08-05: state.json pointed at a 42KB two-day-old file
+   while the true transcript was 25MB under a worktree slug). Grep it for a
+   `$CLAUDE_JOB_DIR`-prefixed path this job itself issued; only if that matches, use it and skip
+   to step 2.
 
-   **c. Otherwise, list every candidate and verify by content — do not blindly take the newest by
-   mtime.** Multiple sessions (including other background jobs) can write into the same slug
+   **b2. If the state.json file fails verification (or is missing), fingerprint-search — do NOT
+   fall through to mtime guessing.** The job's own tool calls are the one signal no other session
+   can carry; search every project transcript for them directly:
+
+   ```bash
+   grep -rl "$CLAUDE_JOB_DIR" ~/.claude/projects/*/*.jsonl 2>/dev/null
+   ```
+
+   The true transcript is usually the unique match. If several match (long jobs can be split by
+   compaction), prefer the one under the slug of the session's current or most recent cwd and
+   confirm with a second session-distinctive fingerprint before proceeding. Mtime ordering has
+   produced a wrong-but-plausible top candidate in 5+ documented incidents and has never once been
+   the faster path — for background jobs, treat step **c** as unreachable.
+
+   **c. Non-job sessions only (no `$CLAUDE_JOB_DIR` to fingerprint): list every candidate and
+   verify by content — do not blindly take the newest by mtime.** Multiple sessions (including other background jobs) can write into the same slug
    directory concurrently, and a stale or concurrent session's file can easily have a newer mtime
    than your own at any given moment:
 
