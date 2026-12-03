@@ -6,7 +6,10 @@
 """Send the weekly digest via Gmail SMTP, headless-safe, as styled HTML.
 
 The markdown digest (stdin) is rendered to a clean HTML email with a plaintext
-fallback; the YAML frontmatter is stripped from both. The app password is read
+fallback; the YAML frontmatter is stripped from both. Markdown images are
+supported: remote (https) sources render as plain <img> tags; local file paths
+are attached inline via CID so the email is self-contained (10MB budget,
+oversized/missing files dropped with a stderr note). The app password is read
 from the macOS Keychain (never stored in plaintext or passed on the command
 line). Exit codes let the caller distinguish "not set up yet" from a real
 failure so it can alert appropriately:
@@ -35,7 +38,9 @@ import sys
 import ssl
 import html
 import smtplib
+import mimetypes
 import subprocess
+from pathlib import Path
 from email.message import EmailMessage
 
 # Config from env only — no personal defaults are baked in (this is a shareable
@@ -58,7 +63,49 @@ S = {
             "font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;color:#5b3fb5;",
     "a": "color:#5b3fb5;",
     "strong": "color:#11111f;",
+    "img": "max-width:100%;height:auto;border-radius:8px;border:1px solid #e6e6ef;"
+           "display:block;margin:6px 0 16px;",
 }
+
+# Inline-image budget: Gmail rejects messages over ~25MB; stay well under it.
+MAX_INLINE_BYTES = 10 * 1024 * 1024
+IMG_MD = re.compile(r"!\[([^\]]*)\]\(([^)]+)\)")
+
+
+def embed_local_images(md: str):
+    """Rewrite local-path markdown images to cid: refs; return (md, attachments).
+
+    Remote (http/https) images pass through untouched — they render as plain
+    <img src> in the HTML. Local files are attached inline (CID) so the email is
+    self-contained; missing files or anything past the size budget is dropped
+    (the whole image line, so no broken references reach the email).
+    attachments: list of (cid, bytes, maintype, subtype).
+    """
+    attachments = []
+    budget = [MAX_INLINE_BYTES]
+
+    def sub(m):
+        alt, src = m.group(1), m.group(2).strip()
+        if src.startswith(("http://", "https://", "cid:")):
+            return m.group(0)
+        p = Path(src).expanduser()
+        if not p.is_file():
+            print(f"IMAGE_SKIPPED: not found: {src}", file=sys.stderr)
+            return ""
+        data = p.read_bytes()
+        if len(data) > budget[0]:
+            print(f"IMAGE_SKIPPED: over size budget: {src}", file=sys.stderr)
+            return ""
+        mime, _ = mimetypes.guess_type(p.name)
+        if not mime or not mime.startswith("image/"):
+            print(f"IMAGE_SKIPPED: not an image type: {src}", file=sys.stderr)
+            return ""
+        budget[0] -= len(data)
+        cid = f"img{len(attachments)}"
+        attachments.append((cid, data, *mime.split("/", 1)))
+        return f"![{alt}](cid:{cid})"
+
+    return IMG_MD.sub(sub, md), attachments
 
 
 def strip_frontmatter(md: str) -> str:
@@ -75,6 +122,8 @@ def inline(text: str) -> str:
     text = html.escape(text, quote=False)
     text = re.sub(r"`([^`]+)`", rf'<code style="{S["code"]}">\1</code>', text)
     text = re.sub(r"\*\*([^*]+)\*\*", rf'<strong style="{S["strong"]}">\1</strong>', text)
+    # Images before links — ![alt](src) would otherwise half-match the link rule.
+    text = re.sub(r"!\[([^\]]*)\]\(([^)]+)\)", rf'<img alt="\1" src="\2" style="{S["img"]}">', text)
     text = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", rf'<a style="{S["a"]}" href="\2">\1</a>', text)
     return text
 
@@ -150,8 +199,9 @@ def get_password():
 def main():
     subject = sys.argv[1] if len(sys.argv) > 1 else "Weekly Review"
     md = sys.stdin.read()
-    body = strip_frontmatter(md)
-    html_doc = wrap_html(md_to_html_body(body))
+    body = strip_frontmatter(md)          # plaintext fallback keeps original paths/URLs
+    body_html_src, attachments = embed_local_images(body)
+    html_doc = wrap_html(md_to_html_body(body_html_src))
 
     if os.environ.get("DIGEST_RENDER_ONLY"):
         sys.stdout.write(html_doc)
@@ -173,6 +223,10 @@ def main():
     msg["Subject"] = subject
     msg.set_content(body)                       # text/plain fallback (no frontmatter)
     msg.add_alternative(html_doc, subtype="html")
+    if attachments:
+        html_part = msg.get_payload()[-1]       # the text/html alternative
+        for cid, data, maintype, subtype in attachments:
+            html_part.add_related(data, maintype=maintype, subtype=subtype, cid=f"<{cid}>")
 
     try:
         ctx = ssl.create_default_context()
